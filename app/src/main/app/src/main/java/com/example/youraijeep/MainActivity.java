@@ -18,7 +18,7 @@ public class MainActivity extends AppCompatActivity {
 
         btnListen.setOnClickListener(v -> {
             tvStatus.setText("Listening...");
-            tvHeard.setText("Ready for voice command");
+            tvHeard.setText("UI working without crash");
         });
     }
 }
