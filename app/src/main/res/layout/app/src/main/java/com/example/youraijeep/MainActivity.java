@@ -1,32 +1,22 @@
-<?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:gravity="center"
-    android:orientation="vertical"
-    android:padding="24dp">
+package com.example.youraijeep;
 
-    <TextView
-        android:id="@+id/tvStatus"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Voice Jeep Ready"
-        android:textSize="22sp"
-        android:textStyle="bold" />
+import android.os.Bundle;
+import android.widget.TextView;
+import androidx.appcompat.app.AppCompatActivity;
 
-    <TextView
-        android:id="@+id/tvHeard"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="Say: forward, back, stop, light on, light off"
-        android:textSize="16sp" />
+public class MainActivity extends AppCompatActivity {
 
-    <Button
-        android:id="@+id/btnListen"
-        android:layout_width="match_parent"
-        android:layout_height="60dp"
-        android:layout_marginTop="24dp"
-        android:text="Start / Restart Voice" />
-
-</LinearLayout>
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            TextView tv = new TextView(this);
+            tv.setText("AI Voice Jeep - Safe Mode OK");
+            tv.setTextSize(22f);
+            tv.setPadding(48, 120, 48, 48);
+            setContentView(tv);
+        } catch (Throwable e) {
+            e.printStackTrace();
+        }
+    }
+}
