@@ -57,6 +57,7 @@ public class MainActivity extends AppCompatActivity {
     private BluetoothGatt bluetoothGatt;
     private BluetoothGattCharacteristic writableCharacteristic;
     private boolean isScanning = false;
+    private boolean connectingInProgress = false;
 
     static {
         try {
@@ -86,7 +87,18 @@ public class MainActivity extends AppCompatActivity {
             checkAudioPermissionAndStart();
         });
 
-        btnScanBle.setOnClickListener(v -> checkBlePermissionsAndScan());
+        btnScanBle.setOnClickListener(v -> {
+            connectingInProgress = false;
+            writableCharacteristic = null;
+            if (bluetoothGatt != null) {
+                try {
+                    bluetoothGatt.close();
+                } catch (Throwable ignored) {
+                }
+                bluetoothGatt = null;
+            }
+            checkBlePermissionsAndScan();
+        });
 
         btnSendText.setOnClickListener(v -> {
             String typed = etCommand.getText().toString().trim();
@@ -168,14 +180,14 @@ public class MainActivity extends AppCompatActivity {
             }
 
             isScanning = true;
-            tvBleStatus.setText("BLE: Scanning for Jeep...");
+            tvBleStatus.setText("BLE: Scanning...");
             bleScanner.startScan(leScanCallback);
 
             mainHandler.postDelayed(() -> {
                 if (isScanning) {
                     stopBleScan();
-                    if (bluetoothGatt == null) {
-                        tvBleStatus.setText("BLE: Scan finished (tap Scan again)");
+                    if (!connectingInProgress && bluetoothGatt == null) {
+                        tvBleStatus.setText("BLE: Scan done (no device connected)");
                     }
                 }
             }, 8000);
@@ -202,7 +214,7 @@ public class MainActivity extends AppCompatActivity {
     private final ScanCallback leScanCallback = new ScanCallback() {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
-            if (result == null || result.getDevice() == null) return;
+            if (result == null || result.getDevice() == null || connectingInProgress) return;
             BluetoothDevice device = result.getDevice();
             String name = "";
             try {
@@ -210,31 +222,27 @@ public class MainActivity extends AppCompatActivity {
             } catch (SecurityException ignored) {
             }
             String addr = device.getAddress();
+            String label = (name != null && !name.isEmpty()) ? name : "Unknown";
 
-            String display = (name != null && !name.isEmpty()) ? (name + " [" + addr + "]") : ("Unknown [" + addr + "]");
-            runOnUiThread(() -> tvBleStatus.setText("BLE Found: " + display));
-
-            boolean looksLikeJeep = name != null && (
-                    name.toUpperCase(Locale.ROOT).contains("JR") ||
-                    name.toUpperCase(Locale.ROOT).contains("CAR") ||
-                    name.toUpperCase(Locale.ROOT).contains("JEEP") ||
-                    name.toUpperCase(Locale.ROOT).contains("BLE")
-            );
-
-            if (looksLikeJeep && bluetoothGatt == null) {
-                stopBleScan();
-                connectToDevice(device);
-            }
+            connectingInProgress = true;
+            stopBleScan();
+            runOnUiThread(() -> tvBleStatus.setText("BLE Connecting to " + label + " [" + addr + "]..."));
+            connectToDevice(device);
         }
     };
 
     private void connectToDevice(BluetoothDevice device) {
         try {
-            runOnUiThread(() -> tvBleStatus.setText("BLE: Connecting..."));
-            bluetoothGatt = device.connectGatt(this, false, gattCallback);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                bluetoothGatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+            } else {
+                bluetoothGatt = device.connectGatt(this, false, gattCallback);
+            }
         } catch (SecurityException se) {
+            connectingInProgress = false;
             runOnUiThread(() -> tvBleStatus.setText("BLE: Connect permission denied"));
         } catch (Throwable e) {
+            connectingInProgress = false;
             runOnUiThread(() -> tvBleStatus.setText("BLE connect error: " + e.getMessage()));
         }
     }
@@ -243,27 +251,34 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                runOnUiThread(() -> tvBleStatus.setText("BLE: Connected! Discovering services..."));
+                runOnUiThread(() -> tvBleStatus.setText("BLE Connected! Discovering services..."));
                 try {
                     gatt.discoverServices();
                 } catch (SecurityException ignored) {
                 }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 writableCharacteristic = null;
-                runOnUiThread(() -> tvBleStatus.setText("BLE: Disconnected"));
+                connectingInProgress = false;
+                runOnUiThread(() -> tvBleStatus.setText("BLE: Disconnected (tap Scan)"));
             }
         }
 
         @Override
         public void onServicesDiscovered(BluetoothGatt gatt, int status) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                BluetoothGattCharacteristic target = findWritableCharacteristic(gatt.getServices());
+                List<BluetoothGattService> services = gatt.getServices();
+                BluetoothGattCharacteristic target = findWritableCharacteristic(services);
                 writableCharacteristic = target;
+                int svcCount = (services != null) ? services.size() : 0;
+
                 if (target != null) {
-                    runOnUiThread(() -> tvBleStatus.setText("BLE: Ready (" + target.getUuid().toString().substring(0, 8) + ")"));
+                    String uuidShort = target.getUuid().toString().substring(0, 8);
+                    runOnUiThread(() -> tvBleStatus.setText("BLE Ready (" + svcCount + " svc, char " + uuidShort + ")"));
                 } else {
-                    runOnUiThread(() -> tvBleStatus.setText("BLE: Connected (no writable char found)"));
+                    runOnUiThread(() -> tvBleStatus.setText("BLE Connected (" + svcCount + " svc, no write char)"));
                 }
+            } else {
+                runOnUiThread(() -> tvBleStatus.setText("BLE service discovery failed: " + status));
             }
         }
     };
@@ -284,14 +299,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void sendCommandOverBle(String cmd) {
         if (bluetoothGatt == null || writableCharacteristic == null) {
-            tvBleStatus.setText("BLE not ready -> queued " + cmd);
+            tvBleStatus.setText("BLE not ready for write -> " + cmd);
             return;
         }
         try {
             byte[] payload = (cmd + "\n").getBytes(StandardCharsets.UTF_8);
             writableCharacteristic.setValue(payload);
-            bluetoothGatt.writeCharacteristic(writableCharacteristic);
-            tvBleStatus.setText("BLE Sent: " + cmd);
+            boolean ok = bluetoothGatt.writeCharacteristic(writableCharacteristic);
+            tvBleStatus.setText(ok ? ("BLE Sent: " + cmd) : ("BLE Write failed: " + cmd));
         } catch (SecurityException se) {
             tvBleStatus.setText("BLE write permission denied");
         } catch (Throwable e) {
