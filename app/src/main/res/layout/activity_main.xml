@@ -17,7 +17,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
-        android:text="Say a command..."
+        android:text="Say or type a command..."
         android:textSize="16sp" />
 
     <Button
@@ -26,5 +26,20 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="20dp"
         android:text="Start / Restart Voice" />
+
+    <EditText
+        android:id="@+id/etCommand"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:hint="Type command (e.g. forward, left, right, stop)"
+        android:inputType="text" />
+
+    <Button
+        android:id="@+id/btnSendText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:text="Send Typed Command" />
 
 </LinearLayout>
