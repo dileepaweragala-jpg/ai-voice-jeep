@@ -4,10 +4,13 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -23,8 +26,12 @@ public class MainActivity extends AppCompatActivity {
     private TextView tvStatus;
     private TextView tvHeard;
     private Button btnListen;
+    private EditText etCommand;
+    private Button btnSendText;
     private SpeechRecognizer speechRecognizer;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean isListening = false;
+    private boolean autoListenEnabled = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -34,11 +41,34 @@ public class MainActivity extends AppCompatActivity {
         tvStatus = findViewById(R.id.tvStatus);
         tvHeard = findViewById(R.id.tvHeard);
         btnListen = findViewById(R.id.btnListen);
+        etCommand = findViewById(R.id.etCommand);
+        btnSendText = findViewById(R.id.btnSendText);
 
         initSpeechRecognizer();
 
-        btnListen.setOnClickListener(v -> checkPermissionAndStart());
+        btnListen.setOnClickListener(v -> {
+            autoListenEnabled = true;
+            checkPermissionAndStart();
+        });
+
+        btnSendText.setOnClickListener(v -> {
+            String typed = etCommand.getText().toString().trim();
+            if (!typed.isEmpty()) {
+                processInputCommand(typed);
+                etCommand.setText("");
+            } else {
+                tvStatus.setText("Type a command first");
+            }
+        });
+
         checkPermissionAndStart();
+    }
+
+    private void processInputCommand(String rawText) {
+        tvHeard.setText(rawText);
+        String cmd = mapCommand(rawText);
+        tvStatus.setText("CMD: " + cmd);
+        // ඊළඟ පියවරේදී මෙතනින් BLE / JR-1816RXS-12V වෙත `cmd` යවමු
     }
 
     private void checkPermissionAndStart() {
@@ -63,7 +93,7 @@ public class MainActivity extends AppCompatActivity {
         try {
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
                 tvStatus.setText("Speech service unavailable");
-                tvHeard.setText("Check Google Speech services on phone");
+                tvHeard.setText("Type a command below...");
                 return;
             }
 
@@ -72,7 +102,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onReadyForSpeech(Bundle params) {
                     isListening = true;
-                    tvStatus.setText("Listening...");
+                    tvStatus.setText("Listening... Speak or type");
                 }
 
                 @Override
@@ -95,7 +125,12 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onError(int error) {
                     isListening = false;
-                    tvStatus.setText("Tap button to retry (Code: " + error + ")");
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        tvStatus.setText("No speech heard, restarting...");
+                        scheduleRestart(600);
+                    } else {
+                        tvStatus.setText("Tap button to retry (Code: " + error + ")");
+                    }
                 }
 
                 @Override
@@ -103,12 +138,9 @@ public class MainActivity extends AppCompatActivity {
                     isListening = false;
                     ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                     if (matches != null && !matches.isEmpty()) {
-                        String spoken = matches.get(0);
-                        tvHeard.setText(spoken);
-                        tvStatus.setText("Command ready: " + spoken.toLowerCase(Locale.ROOT));
-                    } else {
-                        tvStatus.setText("No speech matched");
+                        processInputCommand(matches.get(0));
                     }
+                    scheduleRestart(900);
                 }
 
                 @Override
@@ -128,6 +160,32 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private String mapCommand(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("forward") || lower.contains("go") || lower.contains("ahead")) {
+            return "FORWARD";
+        } else if (lower.contains("back") || lower.contains("backward") || lower.contains("reverse")) {
+            return "BACK";
+        } else if (lower.contains("left")) {
+            return "LEFT";
+        } else if (lower.contains("right")) {
+            return "RIGHT";
+        } else if (lower.contains("stop") || lower.contains("brake") || lower.contains("halt")) {
+            return "STOP";
+        }
+        return "UNKNOWN (" + text + ")";
+    }
+
+    private void scheduleRestart(long delayMs) {
+        if (!autoListenEnabled) return;
+        mainHandler.removeCallbacksAndMessages(null);
+        mainHandler.postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed() && autoListenEnabled) {
+                startListening();
+            }
+        }, delayMs);
+    }
+
     private void startListening() {
         try {
             if (speechRecognizer == null) {
@@ -142,7 +200,7 @@ public class MainActivity extends AppCompatActivity {
 
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault());
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US");
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
 
             speechRecognizer.startListening(intent);
@@ -160,13 +218,15 @@ public class MainActivity extends AppCompatActivity {
                 startListening();
             } else {
                 tvStatus.setText("Microphone permission denied");
-                tvHeard.setText("Allow microphone permission to use voice");
+                tvHeard.setText("You can still type commands below");
             }
         }
     }
 
     @Override
     protected void onDestroy() {
+        autoListenEnabled = false;
+        mainHandler.removeCallbacksAndMessages(null);
         super.onDestroy();
         if (speechRecognizer != null) {
             try {
