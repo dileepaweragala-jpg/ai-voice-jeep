@@ -1,8 +1,21 @@
 package com.example.youraijeep;
 
 import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattService;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanResult;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,22 +29,41 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final int REQ_RECORD_AUDIO = 101;
+    private static final int REQ_BLE_PERMS = 102;
 
     private TextView tvStatus;
     private TextView tvHeard;
+    private TextView tvBleStatus;
     private Button btnListen;
+    private Button btnScanBle;
     private EditText etCommand;
     private Button btnSendText;
+
     private SpeechRecognizer speechRecognizer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private boolean isListening = false;
     private boolean autoListenEnabled = true;
+
+    private BluetoothAdapter bluetoothAdapter;
+    private BluetoothLeScanner bleScanner;
+    private BluetoothGatt bluetoothGatt;
+    private BluetoothGattCharacteristic writableCharacteristic;
+    private boolean isScanning = false;
+
+    static {
+        try {
+            System.loadLibrary("ble");
+        } catch (Throwable ignored) {
+        }
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -40,16 +72,21 @@ public class MainActivity extends AppCompatActivity {
 
         tvStatus = findViewById(R.id.tvStatus);
         tvHeard = findViewById(R.id.tvHeard);
+        tvBleStatus = findViewById(R.id.tvBleStatus);
         btnListen = findViewById(R.id.btnListen);
+        btnScanBle = findViewById(R.id.btnScanBle);
         etCommand = findViewById(R.id.etCommand);
         btnSendText = findViewById(R.id.btnSendText);
 
+        initBluetooth();
         initSpeechRecognizer();
 
         btnListen.setOnClickListener(v -> {
             autoListenEnabled = true;
-            checkPermissionAndStart();
+            checkAudioPermissionAndStart();
         });
+
+        btnScanBle.setOnClickListener(v -> checkBlePermissionsAndScan());
 
         btnSendText.setOnClickListener(v -> {
             String typed = etCommand.getText().toString().trim();
@@ -61,17 +98,217 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        checkPermissionAndStart();
+        checkAudioPermissionAndStart();
+    }
+
+    private void initBluetooth() {
+        try {
+            BluetoothManager manager = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+            if (manager != null) {
+                bluetoothAdapter = manager.getAdapter();
+            }
+            if (bluetoothAdapter == null) {
+                tvBleStatus.setText("BLE: Not supported on device");
+            } else if (!bluetoothAdapter.isEnabled()) {
+                tvBleStatus.setText("BLE: Turn ON Bluetooth & tap Scan");
+            }
+        } catch (Throwable e) {
+            tvBleStatus.setText("BLE init error: " + e.getMessage());
+        }
+    }
+
+    private String[] getRequiredBlePermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return new String[]{
+                    Manifest.permission.BLUETOOTH_SCAN,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+            };
+        } else {
+            return new String[]{
+                    Manifest.permission.ACCESS_FINE_LOCATION
+            };
+        }
+    }
+
+    private boolean hasBlePermissions() {
+        for (String perm : getRequiredBlePermissions()) {
+            if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void checkBlePermissionsAndScan() {
+        try {
+            if (!hasBlePermissions()) {
+                ActivityCompat.requestPermissions(this, getRequiredBlePermissions(), REQ_BLE_PERMS);
+                return;
+            }
+            startBleScan();
+        } catch (Throwable e) {
+            tvBleStatus.setText("BLE perm error: " + e.getMessage());
+        }
+    }
+
+    private void startBleScan() {
+        try {
+            if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled()) {
+                tvBleStatus.setText("BLE: Enable Bluetooth first");
+                return;
+            }
+            bleScanner = bluetoothAdapter.getBluetoothLeScanner();
+            if (bleScanner == null) {
+                tvBleStatus.setText("BLE: Scanner unavailable");
+                return;
+            }
+            if (isScanning) {
+                return;
+            }
+
+            isScanning = true;
+            tvBleStatus.setText("BLE: Scanning for Jeep...");
+            bleScanner.startScan(leScanCallback);
+
+            mainHandler.postDelayed(() -> {
+                if (isScanning) {
+                    stopBleScan();
+                    if (bluetoothGatt == null) {
+                        tvBleStatus.setText("BLE: Scan finished (tap Scan again)");
+                    }
+                }
+            }, 8000);
+        } catch (SecurityException se) {
+            isScanning = false;
+            tvBleStatus.setText("BLE: Missing scan permission");
+        } catch (Throwable e) {
+            isScanning = false;
+            tvBleStatus.setText("BLE scan error: " + e.getMessage());
+        }
+    }
+
+    private void stopBleScan() {
+        try {
+            if (bleScanner != null && isScanning) {
+                bleScanner.stopScan(leScanCallback);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            isScanning = false;
+        }
+    }
+
+    private final ScanCallback leScanCallback = new ScanCallback() {
+        @Override
+        public void onScanResult(int callbackType, ScanResult result) {
+            if (result == null || result.getDevice() == null) return;
+            BluetoothDevice device = result.getDevice();
+            String name = "";
+            try {
+                name = device.getName();
+            } catch (SecurityException ignored) {
+            }
+            String addr = device.getAddress();
+
+            String display = (name != null && !name.isEmpty()) ? (name + " [" + addr + "]") : ("Unknown [" + addr + "]");
+            runOnUiThread(() -> tvBleStatus.setText("BLE Found: " + display));
+
+            boolean looksLikeJeep = name != null && (
+                    name.toUpperCase(Locale.ROOT).contains("JR") ||
+                    name.toUpperCase(Locale.ROOT).contains("CAR") ||
+                    name.toUpperCase(Locale.ROOT).contains("JEEP") ||
+                    name.toUpperCase(Locale.ROOT).contains("BLE")
+            );
+
+            if (looksLikeJeep && bluetoothGatt == null) {
+                stopBleScan();
+                connectToDevice(device);
+            }
+        }
+    };
+
+    private void connectToDevice(BluetoothDevice device) {
+        try {
+            runOnUiThread(() -> tvBleStatus.setText("BLE: Connecting..."));
+            bluetoothGatt = device.connectGatt(this, false, gattCallback);
+        } catch (SecurityException se) {
+            runOnUiThread(() -> tvBleStatus.setText("BLE: Connect permission denied"));
+        } catch (Throwable e) {
+            runOnUiThread(() -> tvBleStatus.setText("BLE connect error: " + e.getMessage()));
+        }
+    }
+
+    private final BluetoothGattCallback gattCallback = new BluetoothGattCallback() {
+        @Override
+        public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) {
+                runOnUiThread(() -> tvBleStatus.setText("BLE: Connected! Discovering services..."));
+                try {
+                    gatt.discoverServices();
+                } catch (SecurityException ignored) {
+                }
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                writableCharacteristic = null;
+                runOnUiThread(() -> tvBleStatus.setText("BLE: Disconnected"));
+            }
+        }
+
+        @Override
+        public void onServicesDiscovered(BluetoothGatt gatt, int status) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                BluetoothGattCharacteristic target = findWritableCharacteristic(gatt.getServices());
+                writableCharacteristic = target;
+                if (target != null) {
+                    runOnUiThread(() -> tvBleStatus.setText("BLE: Ready (" + target.getUuid().toString().substring(0, 8) + ")"));
+                } else {
+                    runOnUiThread(() -> tvBleStatus.setText("BLE: Connected (no writable char found)"));
+                }
+            }
+        }
+    };
+
+    private BluetoothGattCharacteristic findWritableCharacteristic(List<BluetoothGattService> services) {
+        if (services == null) return null;
+        for (BluetoothGattService service : services) {
+            for (BluetoothGattCharacteristic ch : service.getCharacteristics()) {
+                int props = ch.getProperties();
+                if ((props & BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+                        || (props & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+                    return ch;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void sendCommandOverBle(String cmd) {
+        if (bluetoothGatt == null || writableCharacteristic == null) {
+            tvBleStatus.setText("BLE not ready -> queued " + cmd);
+            return;
+        }
+        try {
+            byte[] payload = (cmd + "\n").getBytes(StandardCharsets.UTF_8);
+            writableCharacteristic.setValue(payload);
+            bluetoothGatt.writeCharacteristic(writableCharacteristic);
+            tvBleStatus.setText("BLE Sent: " + cmd);
+        } catch (SecurityException se) {
+            tvBleStatus.setText("BLE write permission denied");
+        } catch (Throwable e) {
+            tvBleStatus.setText("BLE write error: " + e.getMessage());
+        }
     }
 
     private void processInputCommand(String rawText) {
         tvHeard.setText(rawText);
         String cmd = mapCommand(rawText);
         tvStatus.setText("CMD: " + cmd);
-        // ඊළඟ පියවරේදී මෙතනින් BLE / JR-1816RXS-12V වෙත `cmd` යවමු
+        if (!cmd.startsWith("UNKNOWN")) {
+            sendCommandOverBle(cmd);
+        }
     }
 
-    private void checkPermissionAndStart() {
+    private void checkAudioPermissionAndStart() {
         try {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -220,6 +457,12 @@ public class MainActivity extends AppCompatActivity {
                 tvStatus.setText("Microphone permission denied");
                 tvHeard.setText("You can still type commands below");
             }
+        } else if (requestCode == REQ_BLE_PERMS) {
+            if (hasBlePermissions()) {
+                startBleScan();
+            } else {
+                tvBleStatus.setText("BLE: Permissions denied");
+            }
         }
     }
 
@@ -227,6 +470,14 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         autoListenEnabled = false;
         mainHandler.removeCallbacksAndMessages(null);
+        stopBleScan();
+        if (bluetoothGatt != null) {
+            try {
+                bluetoothGatt.close();
+            } catch (Throwable ignored) {
+            }
+            bluetoothGatt = null;
+        }
         super.onDestroy();
         if (speechRecognizer != null) {
             try {
